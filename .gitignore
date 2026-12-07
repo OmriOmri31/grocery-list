@@ -1,0 +1,9 @@
+node_modules/
+.playwright-report/
+test-results/
+screenshot.png
+.DS_Store
+.netlify/
+e2e.mjs
+screenshot.png
+.netlify/

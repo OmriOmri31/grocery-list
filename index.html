@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f7a4d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="קניות">
+  <meta name="description" content="רשימת קניות בעברית, לפי סדר המדפים בסופר.">
+  <title>רשימת קניות</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-row">
+        <div class="brand">
+          <div class="brand-mark"><img src="./icon-192.png" alt="" width="40" height="40"></div>
+          <div>
+            <h1>רשימת קניות</h1>
+            <p>לפי סדר המדפים בסופר</p>
+          </div>
+        </div>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span class="count" id="count">הרשימה ריקה</span>
+          <span>התקדמות</span>
+        </div>
+        <div class="bar" aria-hidden="true"><span id="barFill"></span></div>
+      </div>
+    </header>
+
+    <div class="search-block">
+      <div class="search-box">
+        <input id="search" type="search" autocomplete="off" enterkeyhint="go" placeholder="הוסיפו מוצר, למשל קוטג׳ או במבה" aria-label="הוספת מוצר" aria-autocomplete="list" aria-controls="suggest">
+        <button type="button" class="add-btn" id="addBtn" aria-label="הוסף לרשימה">+</button>
+      </div>
+      <div class="suggest" id="suggest" role="listbox"></div>
+    </div>
+
+    <div class="actions">
+      <button type="button" id="clearChecked" class="danger" disabled>נקה מסומנים</button>
+    </div>
+
+    <main>
+      <div id="empty" class="empty">
+        <div class="big">🛒</div>
+        <h2>העגלה עדיין ריקה</h2>
+        <p>הקלידו שם של מוצר, בחרו מההשלמה האוטומטית, או הוסיפו פריט משלכם.</p>
+      </div>
+      <div id="list" class="list"></div>
+    </main>
+  </div>
+
+  <div class="done" id="done" role="dialog" aria-labelledby="doneTitle">
+    <div class="confetti" id="confetti"></div>
+    <div class="done-card">
+      <span class="emoji">🎉</span>
+      <h2 id="doneTitle">סיימתם לקנות!</h2>
+      <div class="stats" id="doneStats"></div>
+      <button type="button" class="new-list" id="newList">רשימה חדשה</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="./products.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
