@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f7a4d">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="קניות">
-  <meta name="description" content="רשימת קניות בעברית, לפי סדר המדפים בסופר.">
+  <meta name="description" content="רשימת קניות בעברית, לפי סדר המדפים בסופר. נשמרת בטלפון, בלי הרשמה.">
   <title>רשימת קניות</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
@@ -28,6 +29,7 @@
             <p>לפי סדר המדפים בסופר</p>
           </div>
         </div>
+        <button type="button" class="menu-btn" id="menuBtn" aria-label="תפריט">⋯</button>
       </div>
       <div class="progress-wrap">
         <div class="progress-meta">
@@ -38,15 +40,21 @@
       </div>
     </header>
 
+    <div id="hint" class="hint" hidden>
+      <p>כתבו מוצר למעלה והוסיפו לרשימה. בסיום הקניות הרשימה נשמרת בטלפון, ואפשר למלא אותה שוב בפעם הבאה.</p>
+      <button type="button" id="hintOk" class="btn-primary">הבנתי</button>
+    </div>
+
     <div class="search-block">
       <div class="search-box">
-        <input id="search" type="search" autocomplete="off" enterkeyhint="go" placeholder="הוסיפו מוצר, למשל קוטג׳ או במבה" aria-label="הוספת מוצר" aria-autocomplete="list" aria-controls="suggest">
+        <input id="search" type="search" autocomplete="off" enterkeyhint="go" placeholder="כתבו מוצר, למשל חלב או לחם" aria-label="הוספת מוצר" aria-autocomplete="list" aria-controls="suggest">
         <button type="button" class="add-btn" id="addBtn" aria-label="הוסף לרשימה">+</button>
       </div>
       <div class="suggest" id="suggest" role="listbox"></div>
     </div>
 
-    <div class="actions">
+    <div class="actions" id="actions">
+      <button type="button" id="finishTrip" class="primary" hidden>סיימתי קניות</button>
       <button type="button" id="clearChecked" class="danger" disabled>נקה מסומנים</button>
     </div>
 
@@ -54,7 +62,8 @@
       <div id="empty" class="empty">
         <div class="big">🛒</div>
         <h2>העגלה עדיין ריקה</h2>
-        <p>הקלידו שם של מוצר, בחרו מההשלמה האוטומטית, או הוסיפו פריט משלכם.</p>
+        <p>כתבו את שם המוצר למעלה כדי להוסיף אותו.</p>
+        <div id="emptyRefill" class="empty-refill" hidden></div>
       </div>
       <div id="list" class="list"></div>
     </main>
@@ -67,6 +76,74 @@
       <h2 id="doneTitle">סיימתם לקנות!</h2>
       <div class="stats" id="doneStats"></div>
       <button type="button" class="new-list" id="newList">רשימה חדשה</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="ordersSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="ordersTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="ordersTitle">הזמנות קודמות</h2>
+      <p class="sheet-lead">בחרו הזמנה כדי למלא את הרשימה.</p>
+      <button type="button" class="btn-primary" id="refillLast">כמו בפעם הקודמת</button>
+      <div id="ordersList" class="orders-list"></div>
+      <button type="button" class="btn-ghost sheet-close" data-close="ordersSheet">סגירה</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="mergeSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="mergeTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="mergeTitle">יש כבר מוצרים ברשימה</h2>
+      <p class="sheet-lead">מה לעשות עם ההזמנה שבחרתם?</p>
+      <button type="button" class="btn-primary" id="mergeReplace">להחליף את הרשימה</button>
+      <button type="button" class="btn-secondary" id="mergeAdd">להוסיף לרשימה הקיימת</button>
+      <button type="button" class="btn-ghost sheet-close" data-close="mergeSheet">ביטול</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="menuSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="menuTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="menuTitle">עוד אפשרויות</h2>
+      <button type="button" class="menu-row" id="menuOrders">🧾&nbsp;&nbsp;הזמנות קודמות</button>
+      <button type="button" class="menu-row" id="menuHome" hidden>📱&nbsp;&nbsp;הוספה למסך הבית</button>
+      <button type="button" class="menu-row" id="menuTransfer">📤&nbsp;&nbsp;העברה לטלפון אחר</button>
+      <button type="button" class="btn-ghost sheet-close" data-close="menuSheet">סגירה</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="homeSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="homeTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="homeTitle">שמירה למסך הבית</h2>
+      <p class="sheet-lead">כדאי להוסיף את האפליקציה למסך הבית, כדי שהרשימות יישמרו טוב יותר בטלפון וייפתחו בלחיצה אחת.</p>
+      <div id="homeSteps" class="home-steps"></div>
+      <button type="button" class="btn-primary" id="homeInstall" hidden>הוספה למסך הבית</button>
+      <button type="button" class="btn-secondary" id="homeDismiss">לא עכשיו</button>
+      <button type="button" class="btn-ghost" id="homeNever">לא להציג שוב</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="transferSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="transferTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="transferTitle">העברה לטלפון אחר</h2>
+      <p class="sheet-lead">שלחו את הקישור לטלפון השני (למשל ב־WhatsApp). כשפותחים אותו שם, הרשימות יועתקו לטלפון החדש.</p>
+      <input id="transferUrl" class="transfer-url" readonly dir="ltr">
+      <button type="button" class="btn-primary" id="transferShare">שיתוף הקישור</button>
+      <button type="button" class="btn-secondary" id="transferCopy">העתקת הקישור</button>
+      <a class="btn-secondary" id="transferWa" target="_blank" rel="noopener">שליחה ב־WhatsApp</a>
+      <button type="button" class="btn-ghost sheet-close" data-close="transferSheet">סגירה</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="importSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="importTitle">
+      <div class="sheet-handle"></div>
+      <h2 id="importTitle">רשימות מטלפון אחר</h2>
+      <p class="sheet-lead" id="importLead">מצאנו רשימות קניות להעברה לטלפון הזה. לייבא אותן לכאן?</p>
+      <button type="button" class="btn-primary" id="importYes">כן, לייבא</button>
+      <button type="button" class="btn-ghost" id="importNo">לא עכשיו</button>
     </div>
   </div>
 

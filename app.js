@@ -22,6 +22,11 @@
 
   const LS_LIST = "omri-grocery-list-v1";
   const LS_HIST = "omri-grocery-history-v1";
+  const LS_ORDERS = "omri-grocery-orders-v1";
+  const LS_FLAGS = "omri-grocery-flags-v1";
+  const MAX_ORDERS = 20;
+  const IDB_NAME = "omri-grocery";
+  const IDB_STORE = "kv";
 
   const GUESS = [
     { cat: "produce", keys: ["עגבנ","מלפפון","פלפל","בצל","שום","תפוח אדמ","בטט","גזר","כרוב","חס","חסה","רוקט","תרד","ברוקול","כרובית","קישוא","חציל","תירס","פטרי","פטריות","סלרי","כריש","צנון","סלק","דלעת","דלור","ארטישוק","במי","קולורבי","שומר","נבט","ג'ינג","גינגר","פטרוזיל","כוסבר","שמיר","בזיליק","נענע","אבוקד","בננ","תפוז","קלמנטינ","מנדרינ","אשכולית","לימון","ליים","ענב","אבטיח","מלון","תות","אוכמני","פטל","דובדב","אפרסק","נקטרינ","שזיף","אגס","קיווי","אננס","מנגו","רימון","תמר","תאנ","משמש","גויאב","פפאי","שסק","פומל","פסיפלור","ליצ","חבוש","אפרסמון","קוקוס","תפוח","ירק","פרי ","פירות","ירקות"] },
@@ -93,16 +98,103 @@
     localStorage.setItem(key, JSON.stringify(val));
   }
 
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbSet(key, val) {
+    try {
+      const db = await idbOpen();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put(val, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch (_) {}
+  }
+
+  async function idbGet(key) {
+    try {
+      const db = await idbOpen();
+      const val = await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return val;
+    } catch {
+      return undefined;
+    }
+  }
+
   let state = loadJson(LS_LIST, { items: [], startedAt: null, createdAt: Date.now() });
   if (!state || !Array.isArray(state.items)) state = { items: [], startedAt: null, createdAt: Date.now() };
   let history = loadJson(LS_HIST, {});
   if (!history || typeof history !== "object") history = {};
+  let orders = loadJson(LS_ORDERS, []);
+  if (!Array.isArray(orders)) orders = [];
+  let flags = loadJson(LS_FLAGS, {});
+  if (!flags || typeof flags !== "object") flags = {};
 
   function persist() {
     saveJson(LS_LIST, state);
+    idbSet(LS_LIST, state);
   }
   function persistHist() {
     saveJson(LS_HIST, history);
+    idbSet(LS_HIST, history);
+  }
+  function persistOrders() {
+    saveJson(LS_ORDERS, orders);
+    idbSet(LS_ORDERS, orders);
+  }
+  function persistFlags() {
+    saveJson(LS_FLAGS, flags);
+    idbSet(LS_FLAGS, flags);
+  }
+
+  function hasLocalData() {
+    return !!(
+      localStorage.getItem(LS_LIST) ||
+      localStorage.getItem(LS_ORDERS) ||
+      localStorage.getItem(LS_HIST)
+    );
+  }
+
+  async function restoreFromIdbIfNeeded() {
+    if (hasLocalData()) return;
+    const [s, h, o, f] = await Promise.all([
+      idbGet(LS_LIST),
+      idbGet(LS_HIST),
+      idbGet(LS_ORDERS),
+      idbGet(LS_FLAGS),
+    ]);
+    // Import or another tab may have written to localStorage while we waited.
+    if (hasLocalData()) return;
+    let changed = false;
+    if (s && Array.isArray(s.items) && s.items.length) { state = s; changed = true; }
+    if (h && typeof h === "object" && Object.keys(h).length) { history = h; changed = true; }
+    if (Array.isArray(o) && o.length) { orders = o; changed = true; }
+    if (f && typeof f === "object") { flags = f; persistFlags(); }
+    if (changed) {
+      persist();
+      persistHist();
+      persistOrders();
+      render();
+    }
   }
 
   function remember(item) {
@@ -131,7 +223,7 @@
       existing.qty = (existing.qty || 1) + (opts.qty || 1);
       persist();
       render();
-      toast("עודכן הכמות של " + existing.name);
+      if (!opts.silent) toast("עודכן הכמות של " + existing.name);
       return existing;
     }
     const catalog = productByName(name);
@@ -148,16 +240,86 @@
       custom,
     };
     state.items.push(item);
-    remember(item);
+    if (!opts.skipRemember) remember(item);
     persist();
     render();
     return item;
   }
 
+  function snapshotItems() {
+    return state.items.map((it) => ({
+      name: it.name,
+      emoji: it.emoji,
+      cat: it.cat,
+      qty: it.qty || 1,
+    }));
+  }
+
+  function saveCurrentOrder() {
+    if (!state.items.length) return null;
+    if (state.orderSaved) return orders[0] || null;
+    const order = {
+      id: uid(),
+      completedAt: Date.now(),
+      durationMs: Date.now() - (state.startedAt || state.createdAt || Date.now()),
+      items: snapshotItems(),
+    };
+    orders.unshift(order);
+    if (orders.length > MAX_ORDERS) orders = orders.slice(0, MAX_ORDERS);
+    state.orderSaved = true;
+    persist();
+    persistOrders();
+    return order;
+  }
+
+  function applyOrder(order, mode) {
+    if (!order || !order.items || !order.items.length) return;
+    if (mode === "replace") {
+      state = {
+        items: order.items.map((it) => ({
+          id: uid(),
+          name: it.name,
+          emoji: it.emoji || guessEmoji(it.name, it.cat || "other"),
+          cat: it.cat || guessCategory(it.name),
+          qty: it.qty || 1,
+          checked: false,
+          custom: !productByName(it.name),
+        })),
+        startedAt: null,
+        createdAt: Date.now(),
+        orderSaved: false,
+      };
+      persist();
+      render();
+    } else {
+      for (const it of order.items) {
+        addItem(it.name, {
+          qty: it.qty || 1,
+          emoji: it.emoji,
+          cat: it.cat,
+          silent: true,
+        });
+      }
+    }
+    toast("מילאנו את הרשימה");
+  }
+
+  let pendingOrder = null;
+
+  function requestRefill(order) {
+    if (!order) return;
+    closeSheet("ordersSheet");
+    if (!state.items.length) {
+      applyOrder(order, "replace");
+      return;
+    }
+    pendingOrder = order;
+    openSheet("mergeSheet");
+  }
+
   function suggestions(q) {
     const f = foldHe(q);
     if (!f) {
-      // show frequent past purchases when focused with empty query
       return Object.values(history)
         .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
         .slice(0, 8)
@@ -195,6 +357,7 @@
   const countEl = $("#count");
   const barEl = $("#barFill");
   const clearCheckedBtn = $("#clearChecked");
+  const finishBtn = $("#finishTrip");
   const doneEl = $("#done");
   const toastEl = $("#toast");
   let activeIdx = -1;
@@ -202,6 +365,26 @@
 
   function aisleName(id) {
     return (AISLE_MAP[id] || AISLE_MAP.other).name;
+  }
+
+  function formatHeDate(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startThat = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const diff = Math.round((startToday - startThat) / 86400000);
+    if (diff === 0) return "היום";
+    if (diff === 1) return "אתמול";
+    return d.toLocaleDateString("he-IL", { weekday: "long", day: "numeric", month: "long" });
+  }
+
+  function orderPreview(order) {
+    const items = order.items || [];
+    const shown = items.slice(0, 4).map((it) => (it.emoji ? it.emoji + " " : "") + it.name);
+    const more = items.length > 4 ? " ועוד" : "";
+    const n = items.length;
+    const count = n === 1 ? "פריט אחד" : n + " פריטים";
+    return count + " · " + shown.join(", ") + more;
   }
 
   function renderSuggestions() {
@@ -231,7 +414,7 @@
       const cat = guessCategory(q);
       html += `<button type="button" class="opt custom-opt" data-custom="1" role="option">
         <span class="emo">➕</span>
-        <span class="meta"><div class="name">הוסף «${escapeHtml(q)}»</div><div class="sub">${escapeHtml(aisleName(cat))} · פריט מותאם</div></span>
+        <span class="meta"><div class="name">הוסף «${escapeHtml(q)}»</div><div class="sub">${escapeHtml(aisleName(cat))} · פריט שלכם</div></span>
       </button>`;
     }
     if (!html) {
@@ -331,6 +514,22 @@
     return copy;
   }
 
+  function renderEmptyRefill() {
+    const box = $("#emptyRefill");
+    if (!orders.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `
+      <button type="button" class="btn-primary" id="emptyLast">כמו בפעם הקודמת</button>
+      <button type="button" class="btn-secondary" id="emptyOrders">הזמנות קודמות</button>
+    `;
+    $("#emptyLast").addEventListener("click", () => requestRefill(orders[0]));
+    $("#emptyOrders").addEventListener("click", () => openOrders());
+  }
+
   function render() {
     const items = sortedItems();
     const total = items.length;
@@ -338,11 +537,13 @@
     countEl.textContent = total ? `${checked} מתוך ${total}` : "הרשימה ריקה";
     barEl.style.width = total ? Math.round((checked / total) * 100) + "%" : "0%";
     clearCheckedBtn.disabled = checked === 0;
+    finishBtn.hidden = total === 0;
 
     if (!total) {
       emptyEl.hidden = false;
       listEl.innerHTML = "";
       doneEl.classList.remove("show");
+      renderEmptyRefill();
       return;
     }
     emptyEl.hidden = true;
@@ -419,6 +620,10 @@
     render();
   });
 
+  finishBtn.addEventListener("click", () => {
+    showDone();
+  });
+
   function formatDuration(ms) {
     const s = Math.max(1, Math.round(ms / 1000));
     if (s < 60) return `${s} שניות`;
@@ -435,10 +640,11 @@
   }
 
   function showDone() {
+    saveCurrentOrder();
     const total = state.items.length;
     const start = state.startedAt || state.createdAt || Date.now();
     const dur = formatDuration(Date.now() - start);
-    $("#doneStats").innerHTML = `${total} פריטים ברשימה<br>זמן קניות: ${escapeHtml(dur)}`;
+    $("#doneStats").innerHTML = `${total} פריטים ברשימה<br>זמן קניות: ${escapeHtml(dur)}<br>ההזמנה נשמרה בטלפון`;
     doneEl.classList.add("show");
     spawnConfetti();
   }
@@ -463,17 +669,379 @@
     persist();
     doneEl.classList.remove("show");
     render();
-    input.focus();
   });
 
   function toast(msg) {
     toastEl.textContent = msg;
     toastEl.classList.add("show");
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => toastEl.classList.remove("show"), 1800);
+    toast._t = setTimeout(() => toastEl.classList.remove("show"), 2200);
   }
 
+  function openSheet(id) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = false;
+  }
+  function closeSheet(id) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  }
+
+  document.addEventListener("click", (e) => {
+    const closer = e.target.closest("[data-close]");
+    if (closer) closeSheet(closer.getAttribute("data-close"));
+    if (e.target.classList.contains("overlay")) e.target.hidden = true;
+  });
+
+  function renderOrdersList() {
+    const box = $("#ordersList");
+    $("#refillLast").hidden = orders.length === 0;
+    if (!orders.length) {
+      box.innerHTML = `<div class="orders-empty">עדיין אין הזמנות שמורות. כשסיימתם לקנות, ההזמנה תופיע כאן.</div>`;
+      return;
+    }
+    box.innerHTML = orders
+      .map((o) => {
+        return `<div class="order-card" data-oid="${o.id}">
+          <button type="button" class="meta" data-use="${o.id}">
+            <span class="when">${escapeHtml(formatHeDate(o.completedAt))}</span>
+            <span class="preview">${escapeHtml(orderPreview(o))}</span>
+          </button>
+          <button type="button" class="order-del" data-del="${o.id}" aria-label="מחיקת הזמנה">×</button>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function openOrders() {
+    closeSheet("menuSheet");
+    renderOrdersList();
+    openSheet("ordersSheet");
+  }
+
+  $("#refillLast").addEventListener("click", () => requestRefill(orders[0]));
+  $("#ordersList").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) {
+      const id = del.getAttribute("data-del");
+      orders = orders.filter((o) => o.id !== id);
+      persistOrders();
+      renderOrdersList();
+      render();
+      return;
+    }
+    const use = e.target.closest("[data-use]");
+    if (use) {
+      const id = use.getAttribute("data-use");
+      requestRefill(orders.find((o) => o.id === id));
+    }
+  });
+
+  $("#mergeReplace").addEventListener("click", () => {
+    closeSheet("mergeSheet");
+    if (pendingOrder) applyOrder(pendingOrder, "replace");
+    pendingOrder = null;
+  });
+  $("#mergeAdd").addEventListener("click", () => {
+    closeSheet("mergeSheet");
+    if (pendingOrder) applyOrder(pendingOrder, "merge");
+    pendingOrder = null;
+  });
+
+  $("#menuBtn").addEventListener("click", () => {
+    $("#menuHome").hidden = isStandalone();
+    openSheet("menuSheet");
+  });
+  $("#menuOrders").addEventListener("click", () => openOrders());
+  $("#menuHome").addEventListener("click", () => {
+    closeSheet("menuSheet");
+    showHomePrompt(true);
+  });
+  $("#menuTransfer").addEventListener("click", () => {
+    closeSheet("menuSheet");
+    openTransfer();
+  });
+
+  // First-run hint
+  if (!flags.hintSeen) {
+    $("#hint").hidden = false;
+  }
+  $("#hintOk").addEventListener("click", () => {
+    flags.hintSeen = true;
+    persistFlags();
+    $("#hint").hidden = true;
+    maybeShowHomePrompt();
+  });
+
+  function isStandalone() {
+    return (
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function isIos() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function homeStepsHtml() {
+    if (isIos()) {
+      return `<p><strong>באייפון:</strong> לחצו על כפתור השיתוף (הריבוע עם החץ למעלה), ואז על «הוספה למסך הבית».</p>
+              <p>אחר כך לחצו «הוסף». בפעם הבאה האפליקציה תיפתח כמו כל אפליקציה אחרת.</p>`;
+    }
+    return `<p><strong>באנדרואיד:</strong> לחצו על שלוש הנקודות למעלה, ואז על «הוספה למסך הבית» או «התקנת האפליקציה».</p>
+            <p>אחר כך לחצו «הוסף» או «התקן». בפעם הבאה האפליקציה תיפתח בלחיצה אחת.</p>`;
+  }
+
+  let deferredPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    const btn = $("#homeInstall");
+    if (btn) btn.hidden = false;
+  });
+
+  function showHomePrompt(force) {
+    if (!force && (isStandalone() || flags.homeDismissed)) return;
+    $("#homeSteps").innerHTML = homeStepsHtml();
+    $("#homeInstall").hidden = !deferredPrompt;
+    openSheet("homeSheet");
+  }
+
+  function maybeShowHomePrompt() {
+    if (isStandalone() || flags.homeDismissed || flags.homePrompted) return;
+    flags.homePrompted = true;
+    persistFlags();
+    showHomePrompt(true);
+  }
+
+  $("#homeDismiss").addEventListener("click", () => closeSheet("homeSheet"));
+  $("#homeNever").addEventListener("click", () => {
+    flags.homeDismissed = true;
+    persistFlags();
+    closeSheet("homeSheet");
+  });
+  $("#homeInstall").addEventListener("click", async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    try { await deferredPrompt.userChoice; } catch (_) {}
+    deferredPrompt = null;
+    closeSheet("homeSheet");
+  });
+
+  // Persist storage
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(() => {});
+  }
+
+  // Transfer link
+  function b64urlEncode(bytes) {
+    let bin = "";
+    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+  function b64urlDecode(str) {
+    const pad = str + "===".slice((str.length + 3) % 4);
+    const bin = atob(pad.replace(/-/g, "+").replace(/_/g, "/"));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function compactPayload() {
+    return {
+      v: 1,
+      o: orders.map((o) => ({
+        id: o.id,
+        t: o.completedAt,
+        d: o.durationMs || 0,
+        i: (o.items || []).map((it) => [it.name, it.emoji || "", it.cat || "other", it.qty || 1]),
+      })),
+      h: Object.values(history).map((h) => [h.name, h.emoji || "", h.cat || "other", h.count || 1, h.lastAt || 0]),
+    };
+  }
+
+  function expandPayload(data) {
+    const importedOrders = (data.o || []).map((o) => ({
+      id: o.id || uid(),
+      completedAt: o.t || Date.now(),
+      durationMs: o.d || 0,
+      items: (o.i || []).map((it) => ({
+        name: it[0],
+        emoji: it[1],
+        cat: it[2],
+        qty: it[3] || 1,
+      })),
+    }));
+    const importedHist = {};
+    for (const h of data.h || []) {
+      const rec = { name: h[0], emoji: h[1], cat: h[2], count: h[3] || 1, lastAt: h[4] || 0 };
+      importedHist[foldHe(rec.name)] = rec;
+    }
+    return { orders: importedOrders, history: importedHist };
+  }
+
+  async function encodePayload(obj) {
+    const json = JSON.stringify(obj);
+    if (typeof CompressionStream === "function") {
+      const stream = new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
+      const buf = await new Response(stream).arrayBuffer();
+      return "z1." + b64urlEncode(buf);
+    }
+    const bytes = new TextEncoder().encode(json);
+    return "u1." + b64urlEncode(bytes);
+  }
+
+  async function decodePayload(s) {
+    const dot = s.indexOf(".");
+    if (dot < 0) throw new Error("bad");
+    const kind = s.slice(0, dot);
+    const body = s.slice(dot + 1);
+    const bytes = b64urlDecode(body);
+    let text;
+    if (kind === "z1" && typeof DecompressionStream === "function") {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      text = await new Response(stream).text();
+    } else if (kind === "u1") {
+      text = new TextDecoder().decode(bytes);
+    } else {
+      throw new Error("bad");
+    }
+    const data = JSON.parse(text);
+    if (!data || data.v !== 1) throw new Error("bad");
+    return expandPayload(data);
+  }
+
+  function transferUrlFromToken(token) {
+    const base = location.origin + location.pathname;
+    return base + "#i=" + token;
+  }
+
+  async function openTransfer() {
+    try {
+      const token = await encodePayload(compactPayload());
+      const url = transferUrlFromToken(token);
+      const field = $("#transferUrl");
+      field.value = url;
+      const wa = $("#transferWa");
+      const text = "הנה הרשימות מאפליקציית הקניות:\n" + url;
+      wa.href = "https://wa.me/?text=" + encodeURIComponent(text);
+      openSheet("transferSheet");
+    } catch (err) {
+      toast("לא הצלחנו ליצור קישור. נסו שוב.");
+    }
+  }
+
+  $("#transferShare").addEventListener("click", async () => {
+    const url = $("#transferUrl").value;
+    if (!url) return;
+    const payload = {
+      title: "רשימת קניות",
+      text: "הנה הרשימות מאפליקציית הקניות",
+      url,
+    };
+    if (navigator.share) {
+      try {
+        await navigator.share(payload);
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("הקישור הועתק. אפשר לשלוח אותו ב־WhatsApp.");
+    } catch {
+      $("#transferUrl").select();
+      toast("העתיקו את הקישור למעלה.");
+    }
+  });
+
+  $("#transferCopy").addEventListener("click", async () => {
+    const url = $("#transferUrl").value;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("הקישור הועתק");
+    } catch {
+      $("#transferUrl").select();
+      toast("העתיקו את הקישור למעלה.");
+    }
+  });
+
+  let pendingImport = null;
+
+  function clearHash() {
+    try {
+      if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+    } catch (_) {
+      try { location.hash = ""; } catch (__) {}
+    }
+  }
+
+  async function checkIncomingTransfer() {
+    const hash = location.hash || "";
+    if (!hash.startsWith("#i=")) return;
+    const token = hash.slice(3);
+    if (!token) return;
+    try {
+      pendingImport = await decodePayload(token);
+      const n = (pendingImport.orders || []).length;
+      const lead = n
+        ? `מצאנו ${n === 1 ? "הזמנה אחת" : n + " הזמנות"} להעברה לטלפון הזה. לייבא אותן לכאן?`
+        : "מצאנו רשימות קניות להעברה לטלפון הזה. לייבא אותן לכאן?";
+      $("#importLead").textContent = lead;
+      openSheet("importSheet");
+    } catch {
+      clearHash();
+      toast("הקישור לא תקין, או שהנתונים חסרים.");
+    }
+  }
+
+  function mergeImported(data) {
+    const seen = new Set(orders.map((o) => o.id));
+    const incoming = (data.orders || []).filter((o) => o.id && !seen.has(o.id));
+    orders = [...incoming, ...orders]
+      .sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0))
+      .slice(0, MAX_ORDERS);
+    for (const [k, rec] of Object.entries(data.history || {})) {
+      const prev = history[k];
+      if (!prev) history[k] = rec;
+      else {
+        history[k] = {
+          ...prev,
+          count: Math.max(prev.count || 0, rec.count || 0),
+          lastAt: Math.max(prev.lastAt || 0, rec.lastAt || 0),
+          name: rec.name || prev.name,
+          emoji: rec.emoji || prev.emoji,
+          cat: rec.cat || prev.cat,
+        };
+      }
+    }
+    persistOrders();
+    persistHist();
+  }
+
+  $("#importYes").addEventListener("click", () => {
+    try {
+      if (pendingImport) mergeImported(pendingImport);
+      toast("הרשימות יובאו לטלפון הזה");
+    } finally {
+      pendingImport = null;
+      closeSheet("importSheet");
+      render();
+      clearHash();
+    }
+  });
+  $("#importNo").addEventListener("click", () => {
+    pendingImport = null;
+    closeSheet("importSheet");
+    clearHash();
+  });
+
   render();
+  restoreFromIdbIfNeeded().finally(() => { checkIncomingTransfer(); });
 
   if ("serviceWorker" in navigator) {
     const isLocal = location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
